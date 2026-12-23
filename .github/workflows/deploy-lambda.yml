@@ -1,0 +1,77 @@
+name: Deploy to Lambda
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - lambda-deploy
+
+# Lets the job sign in to AWS with the GitHub role, without stored keys.
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-lambda
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-southeast-1
+  DATABASE_URL_PARAMETER: /devlog/lambda/DATABASE_URL
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            infra/pnpm-lock.yaml
+
+      - name: Install API dependencies
+        # prisma.config.ts needs DATABASE_URL set; generating never connects.
+        run: DATABASE_URL=postgresql://build@localhost/build pnpm install --frozen-lockfile
+
+      - name: Test
+        run: pnpm test
+
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Apply database migrations
+        run: |
+          set -euo pipefail
+          url=$(aws ssm get-parameter --name "$DATABASE_URL_PARAMETER" \
+            --with-decryption --query Parameter.Value --output text)
+          echo "::add-mask::$url"
+          # Neon advises a direct connection, not the pooler, for migrations.
+          direct="${url/-pooler./.}"
+          echo "::add-mask::$direct"
+          DATABASE_URL="$direct" pnpm prisma migrate deploy
+
+      - name: Install CDK dependencies
+        working-directory: infra
+        run: pnpm install --frozen-lockfile
+
+      - name: Deploy
+        working-directory: infra
+        run: pnpm exec cdk deploy --require-approval never --outputs-file cdk-outputs.json
+
+      - name: Show the API address
+        working-directory: infra
+        run: |
+          url=$(node -p 'require("./cdk-outputs.json").DevlogBackendLambda.BackendUrl')
+          echo "API address: $url"
+          echo "API address: $url" >> "$GITHUB_STEP_SUMMARY"
