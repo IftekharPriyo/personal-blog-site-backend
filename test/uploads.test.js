@@ -16,6 +16,15 @@ const admin = {
   role: "ADMIN",
 };
 
+const AWS_ENV_KEYS = [
+  "AWS_REGION",
+  "AWS_S3_BUCKET",
+  "AWS_S3_PUBLIC_URL",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+];
+
 let baseUrl;
 let originalFindUnique;
 let originalAwsEnv;
@@ -27,11 +36,9 @@ function token() {
 
 before(async () => {
   originalFindUnique = prisma.user.findUnique;
-  originalAwsEnv = {
-    AWS_REGION: process.env.AWS_REGION,
-    AWS_S3_BUCKET: process.env.AWS_S3_BUCKET,
-    AWS_S3_PUBLIC_URL: process.env.AWS_S3_PUBLIC_URL,
-  };
+  originalAwsEnv = Object.fromEntries(
+    AWS_ENV_KEYS.map((key) => [key, process.env[key]]),
+  );
 
   server = app.listen(0);
   await new Promise((resolve) => server.once("listening", resolve));
@@ -40,9 +47,7 @@ before(async () => {
 
 beforeEach(() => {
   prisma.user.findUnique = async () => admin;
-  delete process.env.AWS_REGION;
-  delete process.env.AWS_S3_BUCKET;
-  delete process.env.AWS_S3_PUBLIC_URL;
+  for (const key of AWS_ENV_KEYS) delete process.env[key];
 });
 
 after(async () => {
@@ -110,4 +115,101 @@ test("article image upload returns a clear error when S3 is not configured", asy
 
   assert.equal(response.status, 503);
   assert.match(body.message, /S3 uploads are not configured/);
+});
+
+function requestUploadForm(body, headers = { authorization: `Bearer ${token()}` }) {
+  return fetch(`${baseUrl}/api/uploads/form`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+}
+
+function configureS3() {
+  // Signing happens locally, so these fake values never reach AWS.
+  process.env.AWS_REGION = "ap-southeast-1";
+  process.env.AWS_S3_BUCKET = "example-bucket";
+  process.env.AWS_S3_PUBLIC_URL = "https://images.example.com/";
+  process.env.AWS_ACCESS_KEY_ID = "AKIAEXAMPLEEXAMPLE00";
+  process.env.AWS_SECRET_ACCESS_KEY = "example-secret-key-for-tests-only";
+}
+
+test("upload form requires authentication", async () => {
+  const response = await requestUploadForm(
+    { purpose: "cover", contentType: "image/png", size: 1000 },
+    {},
+  );
+
+  assert.equal(response.status, 401);
+});
+
+test("upload form rejects unsupported image types", async () => {
+  configureS3();
+  const response = await requestUploadForm({
+    purpose: "cover",
+    contentType: "image/gif",
+    size: 1000,
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.match(body.message, /JPG, PNG, and WEBP/);
+});
+
+test("upload form rejects images over 5MB", async () => {
+  configureS3();
+  const response = await requestUploadForm({
+    purpose: "article",
+    contentType: "image/jpeg",
+    size: 5 * 1024 * 1024 + 1,
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.match(body.message, /5MB or smaller/);
+});
+
+test("upload form returns a clear error when S3 is not configured", async () => {
+  const response = await requestUploadForm({
+    purpose: "cover",
+    contentType: "image/png",
+    size: 1000,
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 503);
+  assert.match(body.message, /S3 uploads are not configured/);
+});
+
+test("upload form signs a policy for one image in the incoming prefix", async () => {
+  configureS3();
+  const response = await requestUploadForm({
+    purpose: "article",
+    contentType: "image/png",
+    size: 2048,
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 201);
+  assert.match(body.upload.url, /example-bucket/);
+  assert.match(body.sourceKey, /^incoming\/articles\/[0-9a-f-]{36}\.png$/);
+  assert.match(body.key, /^articles\/content\/[0-9a-f-]{36}\.webp$/);
+  assert.equal(body.url, `https://images.example.com/${body.key}`);
+
+  const { fields } = body.upload;
+  assert.equal(fields.key, body.sourceKey);
+  assert.equal(fields["Content-Type"], "image/png");
+  assert.equal(fields["x-amz-meta-target-key"], body.key);
+  assert.equal(fields["x-amz-meta-upload-purpose"], "article-content");
+
+  const policy = JSON.parse(Buffer.from(fields.Policy, "base64").toString());
+  assert.deepEqual(
+    policy.conditions.find((condition) => condition[0] === "content-length-range"),
+    ["content-length-range", 1, 5 * 1024 * 1024],
+  );
+  assert.ok(
+    policy.conditions.some(
+      (condition) => condition[1] === "$x-amz-meta-target-key" && condition[2] === body.key,
+    ),
+  );
 });
