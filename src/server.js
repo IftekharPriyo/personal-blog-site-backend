@@ -1,16 +1,24 @@
 require("dotenv").config();
 
-const { connectDB, disconnectDB } = require("./config/db");
-const app = require("./app");
+const { loadSecretsFromParameterStore } = require("./config/secrets");
 
 const PORT = process.env.PORT || 5000;
 
 let server;
+let disconnectDB;
 let isShuttingDown = false;
 
 async function startServer() {
   try {
-    await connectDB();
+    await loadSecretsFromParameterStore();
+
+    // Loaded only now, because the database client reads DATABASE_URL when
+    // it is first required.
+    const db = require("./config/db");
+    const app = require("./app");
+    disconnectDB = db.disconnectDB;
+
+    await db.connectDB();
 
     server = app.listen(PORT, () => {
       console.log(`Server is running on port ${PORT}`);
@@ -37,7 +45,7 @@ async function shutdown(signal, exitCode = 0) {
       });
     }
 
-    await disconnectDB();
+    if (disconnectDB) await disconnectDB();
   } catch (error) {
     console.error("Error during shutdown:", error);
     exitCode = 1;

@@ -2,12 +2,13 @@ const express = require("express");
 const multer = require("multer");
 
 const {
+  MAX_IMAGE_SIZE_BYTES,
+  createUploadForm,
   uploadArticleImage,
   uploadCoverImage,
 } = require("../controllers/uploadController");
 const { authorizeAdmin } = require("../middleware/authMiddleware");
 
-const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
 const SUPPORTED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 const upload = multer({
@@ -31,6 +32,8 @@ const upload = multer({
 const router = express.Router();
 
 router.use(authorizeAdmin);
+router.post("/form", createUploadForm);
+// Older uploads through this API. Remove once the frontend uses /form everywhere.
 router.post("/cover-image", upload.single("image"), uploadCoverImage);
 router.post("/article-image", upload.single("image"), uploadArticleImage);
 
