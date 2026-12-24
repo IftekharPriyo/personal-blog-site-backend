@@ -2,6 +2,8 @@ import path from "node:path";
 
 import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
 import { Platform } from "aws-cdk-lib/aws-ecr-assets";
+import * as events from "aws-cdk-lib/aws-events";
+import * as targets from "aws-cdk-lib/aws-events-targets";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
@@ -69,6 +71,21 @@ export class BackendStack extends Stack {
     // themselves. Only the frontend server calls it.
     const url = api.addFunctionUrl({
       authType: lambda.FunctionUrlAuthType.NONE,
+    });
+
+    // Calls the function every 5 minutes so one copy stays running and
+    // visitors rarely wait for a cold start. Cheaper than provisioned
+    // concurrency, but Lambda may still replace the copy now and then.
+    new events.Rule(this, "KeepWarm", {
+      description: "Keeps one copy of the function running",
+      schedule: events.Schedule.rate(Duration.minutes(5)),
+      targets: [
+        new targets.LambdaFunction(api, {
+          event: events.RuleTargetInput.fromObject({ keepWarm: true }),
+          retryAttempts: 0,
+          maxEventAge: Duration.minutes(1),
+        }),
+      ],
     });
 
     new CfnOutput(this, "BackendUrl", { value: url.url });
