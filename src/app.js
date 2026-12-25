@@ -3,6 +3,8 @@ const cookieParser = require("cookie-parser");
 const cors = require("cors");
 const helmet = require("helmet");
 
+const { requireOriginSecret } = require("./middleware/originSecretMiddleware");
+
 const authRoutes = require("./routes/authRoutes");
 const articleRoutes = require("./routes/articleRoutes");
 const publicPostRoutes = require("./routes/publicPostRoutes");
@@ -20,9 +22,13 @@ app.use(
 app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
 
+// Before the origin check: the Lambda Web Adapter calls it directly to see
+// whether the server has started.
 app.get("/", (req, res) => {
   res.send("Blog Site Backend!");
 });
+
+app.use(requireOriginSecret);
 
 app.use("/api/auth", authRoutes);
 app.use("/api/articles", articleRoutes);
